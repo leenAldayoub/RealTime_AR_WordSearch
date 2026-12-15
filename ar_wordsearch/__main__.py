@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from . import preprocess
+from .grid import detect_grid, draw_grid
 from .video import VideoSource
 
 WINDOW = "AR Word Search"
@@ -43,19 +44,41 @@ def main():
             frame = source.read()
         if frame is None:
             break
+        if not history:   # first frame: keep the window's aspect ratio
+            h, w = frame.shape[:2]
+            s = min(1280 / w, 720 / h, 1)
+            cv2.resizeWindow(WINDOW, int(w * s), int(h * s))
         t1 = time.perf_counter()
 
-        # detection works on the small copy, letter reading on the full frame
-        small, _ = preprocess.downscale(preprocess.to_gray(frame))
-        binary = preprocess.binarize(preprocess.denoise(small))
+        gray = preprocess.to_gray(frame)
+        if debug:
+            small, _ = preprocess.downscale(gray)
+            binary = preprocess.binarize(preprocess.denoise(small))
         t2 = time.perf_counter()
 
-        view = cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR) if debug else frame.copy()
+        # detection uses a small copy, the warp uses the full frame
+        grid = detect_grid(gray)
+        t_grid = time.perf_counter()
+
+        if debug:
+            view = cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
+        else:
+            view = frame.copy()
+            if grid:
+                draw_grid(view, grid)
+                text = f"grid {grid.rows}x{grid.cols}"
+            else:
+                text = "no grid"
+            cv2.putText(view, text, (10, view.shape[0] - 20),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+        if grid:
+            cv2.imshow("Warped grid", grid.warped)
         if history:
             draw_stats(view, history)
         cv2.imshow(WINDOW, view)
         t3 = time.perf_counter()
-        history.append({"read": t1 - t0, "preprocess": t2 - t1, "display": t3 - t2})
+        history.append({"read": t1 - t0, "preprocess": t2 - t1,
+                        "grid": t_grid - t2, "display": t3 - t_grid})
 
         key = cv2.waitKey(500 if source.is_images else 1) & 0xFF
         if key == ord("q"):
