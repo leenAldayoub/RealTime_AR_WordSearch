@@ -1,0 +1,9 @@
+case,filter,psnr_db,time_ms
+noise,none,21.74,0
+noise,gaussian,24.44,0.67
+noise,median,29.16,3.28
+noise,bilateral,22.9,3.55
+noise+motion,none,17.19,0
+noise+motion,gaussian,18.39,0.66
+noise+motion,median,18.92,3.12
+noise+motion,bilateral,17.61,3.49
