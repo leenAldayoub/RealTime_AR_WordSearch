@@ -1,0 +1,7 @@
+denoise,threshold,mean_accuracy_%,worst_%
+gaussian,adaptive,99.4,97.0
+gaussian,otsu,98.4,94.0
+median,adaptive,98.9,95.0
+median,otsu,98.9,96.0
+bilateral,adaptive,99.0,96.0
+bilateral,otsu,98.1,93.0

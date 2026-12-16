@@ -6,7 +6,7 @@ import numpy as np
 
 from .preprocess import binarize, denoise, downscale
 
-CELL = 48          # size of one cell in the rectified image
+CELL = 64          # size of one cell in the rectified image
 PROBE = 640        # size of the square warp used to count rows and columns
 SIZES = range(8, 17)
 MIN_SCORE = 0.30   # how periodic the letters must be to accept a grid

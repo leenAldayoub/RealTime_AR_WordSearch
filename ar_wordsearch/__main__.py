@@ -9,6 +9,9 @@ import numpy as np
 
 from . import preprocess
 from .grid import detect_grid, draw_grid
+from .reader import load_templates
+from .search import load_words
+from .solver import draw_words, solve
 from .video import VideoSource
 
 WINDOW = "AR Word Search"
@@ -33,6 +36,8 @@ def main():
     parser.add_argument("--words", default="words.txt")  # used from T3
     args = parser.parse_args()
 
+    words = load_words(args.words)
+    bank = load_templates()
     source = VideoSource(args.source)
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
     history = deque(maxlen=30)
@@ -87,6 +92,18 @@ def main():
             paused = not paused
         elif key == ord("d"):
             debug = not debug
+        elif key == ord("r"):      # read the letters of this frame (T3)
+            if grid is None:
+                print("no grid in this frame")
+            else:
+                reading = solve(grid.warped, grid.rows, grid.cols, words, bank)
+                print("\n".join(reading.letters))
+                for word, found in reading.matches.items():
+                    note = "found" if found else "NOT found"
+                    if found and found[0].doubtful:
+                        note = "found with doubt"
+                    print(f"{word}: {note}")
+                cv2.imshow("Reading", draw_words(grid.warped, reading))
         elif key == ord("s"):
             SNAPSHOTS.mkdir(parents=True, exist_ok=True)
             path = SNAPSHOTS / f"snap_{time.time_ns()}.png"
