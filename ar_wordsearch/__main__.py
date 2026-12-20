@@ -1,4 +1,4 @@
-"""Entry point: python -m ar_wordsearch --source 0"""
+"""Entry point: python -m ar_wordsearch --source 0 --words words.txt"""
 import argparse
 import time
 from collections import deque
@@ -8,40 +8,64 @@ import cv2
 import numpy as np
 
 from . import preprocess
-from .grid import detect_grid, draw_grid
+from .pipeline import LOCK, LOST, READ, SEARCH, TRACK, Pipeline
 from .reader import load_templates
 from .search import load_words
-from .solver import draw_words, solve
 from .video import VideoSource
 
 WINDOW = "AR Word Search"
 SNAPSHOTS = Path("data/snapshots")
+STATE_COLORS = {SEARCH: (200, 200, 200), LOCK: (0, 200, 255), READ: (255, 160, 0),
+                TRACK: (0, 200, 0), LOST: (0, 0, 255)}
 
 
-def draw_stats(view, history):
-    """Show median FPS and median time of each stage."""
-    medians = {name: np.median([t[name] for t in history]) for name in history[0]}
-    total = sum(medians.values())
-    lines = [f"FPS {1 / total:.1f}"]
-    lines += [f"{name}: {sec * 1000:.1f} ms" for name, sec in medians.items()]
-    size = max(view.shape[1] / 1280, 0.6)
-    for i, text in enumerate(lines):
-        cv2.putText(view, text, (10, int((i + 1) * 35 * size)),
-                    cv2.FONT_HERSHEY_SIMPLEX, size, (0, 160, 0), 2)
+def put(view, text, y, color=(0, 160, 0), scale=0.8):
+    cv2.putText(view, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2,
+                cv2.LINE_AA)
+
+
+def draw(view, out, pipeline, fps, times):
+    """State, pose, speed numbers and the reading, on the frame itself."""
+    color = STATE_COLORS[out.state]
+    if out.corners is not None:
+        cv2.polylines(view, [np.int32(out.corners)], True, color, 3, cv2.LINE_AA)
+        for i, (x, y) in enumerate(np.int32(out.corners)):
+            cv2.circle(view, (int(x), int(y)), 6, (0, 0, 255), -1)
+            cv2.putText(view, str(i + 1), (int(x) + 8, int(y)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
+    put(view, f"STATE: {out.state}", 35, color, 1.1)
+    put(view, f"FPS {fps:.1f}", 70)
+    put(view, "  ".join(f"{k} {v:.1f}ms" for k, v in times.items()), 100, scale=0.6)
+    put(view, f"full detections {pipeline.detection_ratio:.1%}   searches {pipeline.searches}",
+        125, scale=0.6)
+    put(view, out.info, 150, (80, 80, 80), 0.55)
+    if out.reading is not None:
+        found = [w for w, m in out.reading.matches.items() if m]
+        put(view, f"words {len(found)}/{len(out.reading.matches)}", 185, color, 0.9)
+        y = 215
+        for word, matches in out.reading.matches.items():
+            mark = "?" if matches and matches[0].doubtful else ""
+            put(view, f"{word}{mark}" if matches else f"{word} (not found)", y,
+                (0, 150, 0) if matches else (0, 0, 200), 0.6)
+            y += 24
+    if out.occluded is not None and out.occluded.any():
+        put(view, f"covered cells: {out.occluded.mean():.0%}", view.shape[0] - 20,
+            (0, 0, 255), 0.8)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", default="0", help="camera, video, image or folder")
-    parser.add_argument("--words", default="words.txt")  # used from T3
+    parser.add_argument("--words", default="words.txt")
+    parser.add_argument("--mirror", action="store_true",
+                        help="flip the image (for webcams that mirror it)")
     args = parser.parse_args()
 
-    words = load_words(args.words)
-    bank = load_templates()
+    pipeline = Pipeline(load_words(args.words), load_templates())
     source = VideoSource(args.source)
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
     history = deque(maxlen=30)
-    frame, paused, debug = None, False, False
+    frame, paused, debug, shown = None, False, False, None
 
     while True:
         t0 = time.perf_counter()
@@ -49,41 +73,34 @@ def main():
             frame = source.read()
         if frame is None:
             break
-        if not history:   # first frame: keep the window's aspect ratio
+        if args.mirror:
+            frame = cv2.flip(frame, 1)
+        if not history:                # first frame: keep the window's proportions
             h, w = frame.shape[:2]
             s = min(1280 / w, 720 / h, 1)
             cv2.resizeWindow(WINDOW, int(w * s), int(h * s))
         t1 = time.perf_counter()
 
-        gray = preprocess.to_gray(frame)
-        if debug:
-            small, _ = preprocess.downscale(gray)
-            binary = preprocess.binarize(preprocess.denoise(small))
+        out = pipeline.process(frame)
         t2 = time.perf_counter()
-
-        # detection uses a small copy, the warp uses the full frame
-        grid = detect_grid(gray)
-        t_grid = time.perf_counter()
+        if out.reading is not None and out.reading is not shown:
+            shown = out.reading          # print the reading once, when it appears
+            print("\n".join(out.reading.letters))
+            for word, matches in out.reading.matches.items():
+                print(word, "found" if matches else "NOT found")
 
         if debug:
-            view = cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
+            gray = preprocess.to_gray(frame)
+            small, _ = preprocess.downscale(gray)
+            view = cv2.cvtColor(preprocess.binarize(preprocess.denoise(small)),
+                                cv2.COLOR_GRAY2BGR)
         else:
             view = frame.copy()
-            if grid:
-                draw_grid(view, grid)
-                text = f"grid {grid.rows}x{grid.cols}"
-            else:
-                text = "no grid"
-            cv2.putText(view, text, (10, view.shape[0] - 20),
-                        cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
-        if grid:
-            cv2.imshow("Warped grid", grid.warped)
-        if history:
-            draw_stats(view, history)
+        history.append({"read": t1 - t0, "process": t2 - t1})
+        medians = {k: np.median([h[k] for h in history]) for k in history[0]}
+        fps = 1 / max(sum(medians.values()), 1e-6)
+        draw(view, out, pipeline, fps, {k: v * 1000 for k, v in medians.items()})
         cv2.imshow(WINDOW, view)
-        t3 = time.perf_counter()
-        history.append({"read": t1 - t0, "preprocess": t2 - t1,
-                        "grid": t_grid - t2, "display": t3 - t_grid})
 
         key = cv2.waitKey(500 if source.is_images else 1) & 0xFF
         if key == ord("q"):
@@ -92,18 +109,9 @@ def main():
             paused = not paused
         elif key == ord("d"):
             debug = not debug
-        elif key == ord("r"):      # read the letters of this frame (T3)
-            if grid is None:
-                print("no grid in this frame")
-            else:
-                reading = solve(grid.warped, grid.rows, grid.cols, words, bank)
-                print("\n".join(reading.letters))
-                for word, found in reading.matches.items():
-                    note = "found" if found else "NOT found"
-                    if found and found[0].doubtful:
-                        note = "found with doubt"
-                    print(f"{word}: {note}")
-                cv2.imshow("Reading", draw_words(grid.warped, reading))
+        elif key == ord("r"):          # reset: forget the paper and start again
+            pipeline.reset()
+            shown = None
         elif key == ord("s"):
             SNAPSHOTS.mkdir(parents=True, exist_ok=True)
             path = SNAPSHOTS / f"snap_{time.time_ns()}.png"

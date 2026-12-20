@@ -34,4 +34,19 @@ def binarize(gray, method="adaptive"):
     if method == "otsu":
         flags = cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
         return cv2.threshold(gray, 0, 255, flags)[1]
+    if method == "clahe":
+        return binarize(equalize(gray), "adaptive")
+    if method == "bgnorm":
+        return binarize(normalize_background(gray), "adaptive")
     raise ValueError(f"Unknown threshold: {method}")
+
+
+def equalize(gray):
+    """CLAHE: local contrast equalization."""
+    return cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+
+
+def normalize_background(gray):
+    """Divide by a heavy blur of the image: removes shadows and gradients."""
+    background = cv2.GaussianBlur(gray, (0, 0), max(gray.shape) / 20)
+    return cv2.divide(gray, background, scale=200)

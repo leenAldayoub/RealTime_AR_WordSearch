@@ -1,0 +1,41 @@
+image,shadow,threshold,accuracy_%
+snapshot 01,0.0,otsu,100.0
+snapshot 01,0.0,adaptive,100.0
+snapshot 01,0.0,clahe,100.0
+snapshot 01,0.0,bgnorm,100.0
+snapshot 01,0.3,otsu,100.0
+snapshot 01,0.3,adaptive,100.0
+snapshot 01,0.3,clahe,100.0
+snapshot 01,0.3,bgnorm,100.0
+snapshot 01,0.5,otsu,100.0
+snapshot 01,0.5,adaptive,100.0
+snapshot 01,0.5,clahe,100.0
+snapshot 01,0.5,bgnorm,100.0
+snapshot 01,0.65,otsu,73.0
+snapshot 01,0.65,adaptive,100.0
+snapshot 01,0.65,clahe,100.0
+snapshot 01,0.65,bgnorm,100.0
+snapshot 01,0.8,otsu,45.0
+snapshot 01,0.8,adaptive,100.0
+snapshot 01,0.8,clahe,100.0
+snapshot 01,0.8,bgnorm,100.0
+example_2,0.0,otsu,100.0
+example_2,0.0,adaptive,100.0
+example_2,0.0,clahe,100.0
+example_2,0.0,bgnorm,100.0
+example_2,0.3,otsu,100.0
+example_2,0.3,adaptive,100.0
+example_2,0.3,clahe,100.0
+example_2,0.3,bgnorm,100.0
+example_2,0.5,otsu,100.0
+example_2,0.5,adaptive,100.0
+example_2,0.5,clahe,100.0
+example_2,0.5,bgnorm,100.0
+example_2,0.65,otsu,98.6
+example_2,0.65,adaptive,100.0
+example_2,0.65,clahe,100.0
+example_2,0.65,bgnorm,100.0
+example_2,0.8,otsu,71.5
+example_2,0.8,adaptive,100.0
+example_2,0.8,clahe,100.0
+example_2,0.8,bgnorm,100.0

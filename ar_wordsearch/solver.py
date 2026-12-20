@@ -5,7 +5,8 @@ import cv2
 import numpy as np
 
 from .grid import CELL
-from .reader import (TemplateBank, classify, extract_glyphs, load_templates)
+from .reader import (LETTERS, TemplateBank, classify, extract_glyphs,
+                     load_templates)
 from .search import search_all
 
 DOUBT_CONF = 0.80      # a cell is doubtful if its best score is below this
@@ -47,6 +48,34 @@ def _oriented(results, glyphs, rows, cols, k, bank):
     return letters, conf, top3, index
 
 
+def reading_from_scores(scores, rows, cols, k, words, max_subs=2):
+    """A Reading from per-cell letter scores (cells in warped order, already
+    computed with the glyphs turned k quarter turns). Used by the voting."""
+    letters_all = np.array(list(LETTERS))
+    index = np.rot90(np.arange(rows * cols).reshape(rows, cols), k)
+    letters, conf, top3 = [], [], []
+    for line in index:
+        chars, confs, tops = [], [], []
+        for i in line:
+            if scores[i].max() <= 0:
+                chars.append("?")
+                confs.append(0.0)
+                tops.append([])
+                continue
+            order = np.argsort(scores[i])[::-1][:3]
+            tops.append([(str(letters_all[j]), float(scores[i][j])) for j in order])
+            chars.append(tops[-1][0][0])
+            confs.append(tops[-1][0][1])
+        letters.append("".join(chars))
+        conf.append(confs)
+        top3.append(tops)
+    conf = np.array(conf)
+    found = sum(bool(m) for m in search_all(letters, words).values())
+    alternatives = doubtful_cells(conf, top3)
+    matches = search_all(letters, words, alternatives, max_subs)
+    return Reading(k, letters, conf, top3, index, matches, set(alternatives), found)
+
+
 def doubtful_cells(conf, top3):
     """Cells whose reading is uncertain, with the letters they could be."""
     alternatives = {}
@@ -86,8 +115,8 @@ def solve(warped, rows, cols, words, bank=None, denoise_method="gaussian",
 
 
 COLORS = [(60, 76, 231), (219, 152, 52), (113, 204, 46), (15, 196, 241),
-          (182, 89, 155), (156, 188, 26), (173, 68, 142), (34, 126, 230),
-          (141, 140, 127)]
+          (182, 89, 155), (156, 188, 26), (180, 105, 255), (34, 126, 230),
+          (141, 140, 127), (0, 128, 128)]
 
 
 def draw_words(warped, reading):

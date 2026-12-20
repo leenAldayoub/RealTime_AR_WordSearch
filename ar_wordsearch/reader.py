@@ -11,9 +11,11 @@ from .preprocess import binarize, denoise
 GLYPH = 32                       # every letter is normalized to GLYPH x GLYPH
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
-HOLE_EXTRA = 0.12                # score lost for each hole the template lacks
-HOLE_MISSING = 0.04              # blur closes holes, so a missing one costs less
-ASPECT_WEIGHT = 0.15             # score lost for a wrong width/height ratio
+# The hole and ratio features did not help on our snapshots (see results/notes.md),
+# so their weights are 0. Set them to 0.12 / 0.04 / 0.15 to switch them on.
+HOLE_EXTRA = 0.0                 # score lost for each hole the template lacks
+HOLE_MISSING = 0.0               # blur closes holes, so a missing one costs less
+ASPECT_WEIGHT = 0.0              # score lost for a wrong width/height ratio
 
 
 # ----------------------------------------------------------------- glyphs
@@ -135,6 +137,7 @@ class CellResults:
     letters: list          # best letter per cell ('?' if the cell is empty)
     conf: np.ndarray       # score of the best letter
     top3: list             # per cell: [(letter, score), (letter, score), ...]
+    scores: np.ndarray = None   # (cells, 26) score of every letter; 0 if empty
 
 
 def classify(glyphs, bank):
@@ -142,8 +145,9 @@ def classify(glyphs, bank):
     n, fonts = len(glyphs), len(bank.fonts)
     valid = [i for i, g in enumerate(glyphs) if g is not None]
     letters, conf, top3 = ["?"] * n, np.zeros(n), [[] for _ in range(n)]
+    all_scores = np.zeros((n, len(LETTERS)), np.float32)
     if not valid:
-        return CellResults(letters, conf, top3)
+        return CellResults(letters, conf, top3, all_scores)
 
     stack = [glyphs[i] for i in valid]
     scores = vectorize(stack) @ bank.vectors.T
@@ -156,7 +160,8 @@ def classify(glyphs, bank):
 
     per_letter = scores.reshape(len(valid), len(LETTERS), fonts).max(axis=2)
     for row, i in enumerate(valid):
+        all_scores[i] = per_letter[row]
         order = np.argsort(per_letter[row])[::-1][:3]
         top3[i] = [(LETTERS[j], float(per_letter[row, j])) for j in order]
         letters[i], conf[i] = top3[i][0]
-    return CellResults(letters, conf, top3)
+    return CellResults(letters, conf, top3, all_scores)
