@@ -26,7 +26,7 @@ from .tracker import PaperTracker, shrink, turn_matrix
 SEARCH, LOCK, READ, TRACK, LOST = "SEARCH", "LOCK", "READ", "TRACK", "LOST"
 
 LOCK_FRAMES = 5          # good frames in a row before reading
-READ_VOTES = 6           # frames that vote for the letters
+READ_VOTES = 8           # frames that vote for the letters
 READ_TIMEOUT = 150       # frames in READ before going back to LOCK
 CHECK_EVERY = 15         # frames between two checks while tracking
 LOST_FRAMES = 5          # frames shown as LOST before SEARCH
@@ -36,6 +36,13 @@ READ_OCCLUSION_MAX = 0.30    # do not read if more cells than this are covered
 LOST_OCCLUSION = 0.75        # more covered than this: the paper is gone
 SAME_PAPER = 0.6         # similarity needed to recognize the same paper
 REPLACED_BELOW = 0.6     # agreement with the voted letters; lower = new paper
+VERIFY_EVERY = 15        # frames between two checks of the pose by a full detection
+VERIFY_COVERED = 8       # ... when the paper is partly covered (the pose drifts)
+REANCHOR_CELLS = 0.2     # the tracked corners may differ this part of a cell from a detection
+REANCHOR_MIN_PX = 3.0
+BIG_DRIFT = 0.3          # drift of this many cells: the votes cannot be trusted
+CHANGE_CONFIRM = 2       # checks in a row that must show another letter matrix
+CHANGE_MARGIN = 0.04     # a letter is replaced only if the new one is this much better
 
 
 @dataclass
@@ -69,17 +76,34 @@ class Pipeline:
         self.stable = self.lost_frames = self.read_frames = 0
         self.check_counter = self.mismatch = 0
         self.frames = self.detections = self.searches = 0
+        self.since_verify = self.foreign = self.change_streak = 0
+        self.reanchors = 0
+        self.reading_letters = None          # argmax letters of the shown reading
+        self.verify_errors = []              # pixels, tracked corners vs detection
+        self.recent = deque(maxlen=200)      # 1 for a frame with a full detection
+        self._detected_now = False
         self.info = ""
 
     @property
     def detection_ratio(self):
         return self.detections / max(self.frames, 1)
 
+    @property
+    def recent_detection_ratio(self):
+        """Full detections over the last 200 frames (the rule of T4)."""
+        return sum(self.recent) / max(len(self.recent), 1)
+
+    @property
+    def mean_reprojection_error(self):
+        """Pixels between the tracked corners and a fresh detection."""
+        return float(np.mean(self.verify_errors)) if self.verify_errors else 0.0
+
     # ---------------------------------------------------------- one frame
     def process(self, frame):
         gray = to_gray(frame) if frame.ndim == 3 else frame
         small, scale = shrink(gray)
         self.frames += 1
+        self._detected_now = False
         times = {}
         start = time.perf_counter()
         if self.state in (SEARCH, LOST):
@@ -88,19 +112,21 @@ class Pipeline:
         else:
             self._follow(gray, small, scale, times)
         times["total"] = time.perf_counter() - start
+        self.recent.append(1 if self._detected_now else 0)
 
         pose = self.tracker is not None and self.state in (LOCK, READ, TRACK)
         return Output(
             self.state,
             self.tracker.corners() if pose else None,
             self.tracker.H_ref_to_frame if pose else None,
-            self.reading if self.state == TRACK else None,
+            self.reading if self.state in (READ, TRACK) else None,
             self.occluded.reshape(self.rows, self.cols) if pose and self.occluded is not None else None,
             self.info, {k: v * 1000 for k, v in times.items()})
 
     # ------------------------------------------------- SEARCH and LOST
     def _acquire(self, gray, small, scale):
         self.detections += 1
+        self._detected_now = True
         if self.state == LOST:
             self.lost_frames += 1
         grid = detect_grid(gray)
@@ -110,14 +136,47 @@ class Pipeline:
             return
 
         same, H_to_ref = False, grid.H
+        old_rows, old_cols = self.rows, self.cols
+        had_reading = self.reading is not None
+
+        turns = None
+        similarity = None
+        dims_match = False
+
         if self.ref_fp is not None:
-            turns, similarity = quarter_turns(self.ref_fp, grid.warped)
-            if similarity > SAME_PAPER and {grid.rows, grid.cols} == {self.rows, self.cols}:
-                same = True
-                height, width = grid.warped.shape
-                H_to_ref = turn_matrix(turns, width, height) @ grid.H
+           turns, similarity = quarter_turns(
+           self.ref_fp, grid.warped
+           )
+
+           dims_match = (
+                {grid.rows, grid.cols}
+                == {self.rows, self.cols}
+            )
+
+        if similarity is not None and similarity > SAME_PAPER and dims_match:
+            same = True
+            height, width = grid.warped.shape
+
+            H_to_ref = (
+                turn_matrix(turns, width, height)
+                @ grid.H
+            )
+
+        # print(
+        #     f"[ACQUIRE] "
+        #     f"old={old_rows}x{old_cols} "
+        #     f"new={grid.rows}x{grid.cols} "
+        #     f"turns={turns} "
+        #     f"similarity={similarity} "
+        #     f"threshold={SAME_PAPER} "
+        #     f"dims_match={dims_match} "
+        #     f"same={same} "
+        #     f"old_reading={had_reading}"
+        # ) 
+
         if not same:                                   # a new paper
             self.reading, self.votes, self.rotation = None, None, None
+            self.reading_letters = None
             self.rows, self.cols = grid.rows, grid.cols
             self.ref_fp = fingerprint(grid.warped)
             self.ref_blocks = blocks_from_warped(grid.warped, grid.rows, grid.cols)
@@ -129,9 +188,12 @@ class Pipeline:
         self.prev_corners = None
         self.sharp_history.clear()
         self.stable = self.lost_frames = self.mismatch = self.check_counter = 0
-        if same and self.reading is not None:
+        self.since_verify = self.foreign = self.change_streak = 0
+        ready = (self.reading is not None and self.rotation is not None
+                 and self.votes is not None and self.votes.frames >= READ_VOTES)
+        if same and ready:
             self.state, self.info = TRACK, "same paper found again"
-        else:
+        else:                                       # lock, then read (again)
             self.state, self.info = LOCK, "grid found"
 
     def _lose(self, reason):
@@ -156,29 +218,100 @@ class Pipeline:
         sharp_ratio = sharp / max(max(self.sharp_history), 1e-6)
 
         blocks = blocks_from_frame(small, self.tracker.H, self.rows, self.cols)
-        self.occluded = occluded_cells(self.ref_blocks, blocks)
+        self.occluded = occluded_cells(self.ref_blocks, blocks, self.rows, self.cols)
         covered = float(self.occluded.mean())
         if covered > LOST_OCCLUSION:
             self._lose("covered")
             return
         good = (speed < SPEED_MAX and sharp_ratio >= SHARP_RATIO
                 and covered < READ_OCCLUSION_MAX)
-        self.info = f"speed {speed:.3f} sharp {sharp_ratio:.2f} covered {covered:.0%}"
+
+        # From time to time a full detection checks the pose: optical flow on
+        # a repeating pattern of letters can slide by a row or a column.
+        verified = False
+        self.since_verify += 1
+        every = VERIFY_COVERED if covered > 0.3 else VERIFY_EVERY
+        if self.state == READ and good:
+            every = 1                      # every vote needs a checked pose
+        elif self.state == LOCK:
+            every = min(every, 5)
+        if self.since_verify >= every:
+            start = time.perf_counter()
+            verified = self._verify(gray, small, scale)
+            times["verify"] = time.perf_counter() - start
+            if self.state == LOST:
+                return
+            self.since_verify = 0 if verified else every // 2   # retry sooner if missed
+            if verified:
+                blocks = blocks_from_frame(small, self.tracker.H, self.rows, self.cols)
+                self.occluded = occluded_cells(self.ref_blocks, blocks, self.rows, self.cols)
+                covered = float(self.occluded.mean())
+        self.info = (f"speed {speed:.3f} sharp {sharp_ratio:.2f} covered {covered:.0%}"
+                     f"  reproj {self.mean_reprojection_error:.1f}px")
 
         if self.state == LOCK:
             self.stable = self.stable + 1 if good else 0
             if self.stable >= LOCK_FRAMES:
                 self._start_reading()
         elif self.state == READ:
-            self._read(gray, good, times)
+            self._read(gray, good and verified, times)
         elif self.state == TRACK:
-            self._check(gray, good, times)
+            self._check(gray, good and verified, times)
+
+    def _verify(self, gray, small, scale):
+        """Compare the tracked corners with a full detection; fix a drift.
+
+        Returns True if the grid of this paper was found in the frame.
+        """
+        self.detections += 1
+        self._detected_now = True
+        grid = detect_grid(gray)
+        if grid is None:
+            return False
+        turns, similarity = quarter_turns(self.ref_fp, grid.warped)
+        # print(
+        #     f"[VERIFY] turns={turns} "
+        #     f"similarity={similarity:.3f} "
+        #     f"threshold={SAME_PAPER} "
+        #     f"old={self.rows}x{self.cols} "
+        #     f"new={grid.rows}x{grid.cols} "
+        #     f"foreign_count={self.foreign}"
+        # )
+        if similarity < SAME_PAPER or {grid.rows, grid.cols} != {self.rows, self.cols}:
+            self.foreign += 1
+            if self.foreign >= 2:                  # another paper, not ours
+                self._lose("another paper")
+            return False
+        self.foreign = 0
+        height, width = grid.warped.shape
+        H_to_ref = turn_matrix(turns, width, height) @ grid.H
+        found = cv2.perspectiveTransform(self.tracker.ref_corners.reshape(-1, 1, 2),
+                                         np.linalg.inv(H_to_ref)).reshape(4, 2)
+        error = float(np.linalg.norm(found - self.tracker.corners(), axis=1).mean())
+        self.verify_errors.append(error)
+        side = float(np.linalg.norm(found[1] - found[0]))
+        cell = side / self.cols
+        if error > max(REANCHOR_MIN_PX, REANCHOR_CELLS * cell):   # the tracker slid
+            if self.tracker.start(small, scale, H_to_ref):
+                self.reanchors += 1
+                self.prev_corners = self.tracker.corners()
+                if self.occluded is None or float(self.occluded.mean()) < 0.05:
+                    # nothing covers the paper: its look may have changed (light, bending),
+                    # so the reference of the "covered cells" test is taken again.
+                    # (With a hand on the paper it must not be, or the hand would
+                    # become part of the reference and the lines would be drawn over it.)
+                    self.ref_blocks = blocks_from_frame(small, self.tracker.H,
+                                                        self.rows, self.cols)
+                if error > BIG_DRIFT * cell and self.state in (READ, TRACK):
+                    self._start_reading()          # the votes may be wrong
+                    self.info = "drift fixed, reading again"
+        return True
 
     def _start_reading(self):
         self.state = READ
         self.votes = Votes(self.rows * self.cols)
         self.read_frames = 0
-        self.rotation = None
+        self.change_streak = 0      # the orientation is kept: it is the same paper
 
     def _warp(self, gray):
         size = (self.cols * CELL, self.rows * CELL)
@@ -207,13 +340,31 @@ class Pipeline:
             self.state, self.check_counter, self.mismatch = TRACK, 0, 0
         times["read"] = time.perf_counter() - start
 
+    def _letters_changed(self):
+        """Does the vote now clearly prefer another letter in some cell?
+
+        Two letters with almost the same score (M and H when the picture is
+        small) would otherwise swap again and again and trigger a new search.
+        """
+        voted = self.votes.scores()
+        best = voted.argmax(axis=1)
+        old = self.reading_letters
+        index = np.arange(len(best))
+        gain = voted[index, best] - voted[index, old]
+        return bool(((best != old) & (gain > CHANGE_MARGIN)).any())
+
     def _make_reading(self):
-        self.reading = reading_from_scores(self.votes.scores(), self.rows, self.cols,
+        scores = self.votes.scores()
+        self.reading = reading_from_scores(scores, self.rows, self.cols,
                                            self.rotation, self.words)
+        self.reading_letters = scores.argmax(axis=1)
         self.searches += 1
 
     def _check(self, gray, good, times):
         """While tracking: vote again from time to time, detect a new paper."""
+        if self.rotation is None or self.votes is None:   # never track without a reading
+            self._start_reading()
+            return
         self.check_counter += 1
         if not good or self.check_counter < CHECK_EVERY:
             return
@@ -229,13 +380,18 @@ class Pipeline:
         if agreement < REPLACED_BELOW:
             self.mismatch += 1
             if self.mismatch >= 2:                    # another paper: read again
-                self.reading = None
+                self.reading, self.reading_letters = None, None
+                self.rotation = None
                 self._start_reading()
                 self.info = "paper replaced"
         else:
             self.mismatch = 0
-            before = voted.argmax(axis=1)
             self.votes.add(scores, ~self.occluded)
-            if not np.array_equal(before, self.votes.scores().argmax(axis=1)):
-                self._make_reading()                  # the letters changed: search again
+            if not self._letters_changed():
+                self.change_streak = 0
+            else:                       # search again only if the change stays
+                self.change_streak += 1
+                if self.change_streak >= CHANGE_CONFIRM:
+                    self._make_reading()
+                    self.change_streak = 0
         times["check"] = time.perf_counter() - start

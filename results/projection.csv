@@ -1,0 +1,8 @@
+scenario,smoothed,corner_error_px,word_end_error_mean_px,word_end_error_max_px,line_pixels_over_the_hand
+static,yes,0.02,0.01,0.02,
+slide,yes,0.95,0.99,1.37,
+rotate +-35 deg,yes,0.99,0.61,2.37,
+zoom out 30%,yes,2.0,0.95,3.61,
+tilt,yes,1.88,1.06,6.53,
+static + hand 25%,yes,0.14,0.07,0.25,0.0%
+"slide, no smoothing",no,0.07,0.07,0.17,

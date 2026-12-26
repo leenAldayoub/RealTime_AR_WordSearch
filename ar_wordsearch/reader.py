@@ -13,6 +13,8 @@ LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 # The hole and ratio features did not help on our snapshots (see results/notes.md),
 # so their weights are 0. Set them to 0.12 / 0.04 / 0.15 to switch them on.
+THRESHOLD_OFFSET = 8             # how much darker than its surroundings a pixel must be to be ink
+BLURS = (0.0, 1.0, 1.6)         # a far or out-of-focus letter is blurred: so are its templates
 HOLE_EXTRA = 0.0                 # score lost for each hole the template lacks
 HOLE_MISSING = 0.0               # blur closes holes, so a missing one costs less
 ASPECT_WEIGHT = 0.0              # score lost for a wrong width/height ratio
@@ -62,7 +64,7 @@ def extract_glyphs(warped, rows, cols, denoise_method="gaussian",
     holds their center. This keeps working when a row is a little shifted
     (curved paper, lens distortion), which a fixed crop per cell does not.
     """
-    binary = binarize(denoise(warped, denoise_method), threshold)
+    binary = binarize(denoise(warped, denoise_method), threshold, THRESHOLD_OFFSET)
     height, width = binary.shape
     count, labels, stats, centers = cv2.connectedComponentsWithStats(binary)
 
@@ -108,10 +110,11 @@ def vectorize(glyphs):
 
 @dataclass
 class TemplateBank:
-    vectors: np.ndarray    # (26 * fonts, GLYPH*GLYPH), ordered letter by letter
+    vectors: np.ndarray    # (26 * per_letter, GLYPH*GLYPH), ordered letter by letter
     holes: np.ndarray
     ratios: np.ndarray
     fonts: list
+    per_letter: int = 0    # templates of one letter: every font, sharp and blurred
 
 
 def load_templates(folder=TEMPLATES_DIR):
@@ -122,13 +125,15 @@ def load_templates(folder=TEMPLATES_DIR):
     glyphs, holes, ratios = [], [], []
     for ch in LETTERS:
         for font in fonts:
-            glyph = cv2.imread(str(font / f"{ch}.png"), cv2.IMREAD_GRAYSCALE)
-            h, ratio = glyph_features(glyph)
-            glyphs.append(glyph)
-            holes.append(h)
-            ratios.append(ratio)
+            sharp = cv2.imread(str(font / f"{ch}.png"), cv2.IMREAD_GRAYSCALE)
+            for sigma in BLURS:
+                glyph = sharp if sigma == 0 else cv2.GaussianBlur(sharp, (0, 0), sigma)
+                h, ratio = glyph_features(sharp)       # features of the sharp letter
+                glyphs.append(glyph)
+                holes.append(h)
+                ratios.append(ratio)
     return TemplateBank(vectorize(glyphs), np.array(holes), np.array(ratios),
-                        [f.name for f in fonts])
+                        [f.name for f in fonts], len(fonts) * len(BLURS))
 
 
 # ---------------------------------------------------------- recognition
@@ -142,7 +147,7 @@ class CellResults:
 
 def classify(glyphs, bank):
     """Match every glyph with every template (normalized cross-correlation)."""
-    n, fonts = len(glyphs), len(bank.fonts)
+    n, variants = len(glyphs), bank.per_letter
     valid = [i for i, g in enumerate(glyphs) if g is not None]
     letters, conf, top3 = ["?"] * n, np.zeros(n), [[] for _ in range(n)]
     all_scores = np.zeros((n, len(LETTERS)), np.float32)
@@ -158,7 +163,7 @@ def classify(glyphs, bank):
     scores -= HOLE_EXTRA * np.maximum(diff, 0) + HOLE_MISSING * np.maximum(-diff, 0)
     scores -= ASPECT_WEIGHT * np.minimum(np.abs(np.log(ratios / bank.ratios[None])), 1)
 
-    per_letter = scores.reshape(len(valid), len(LETTERS), fonts).max(axis=2)
+    per_letter = scores.reshape(len(valid), len(LETTERS), variants).max(axis=2)
     for row, i in enumerate(valid):
         all_scores[i] = per_letter[row]
         order = np.argsort(per_letter[row])[::-1][:3]

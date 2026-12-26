@@ -1,7 +1,6 @@
-"""Generate the letter templates once (needs Pillow, only for this step).
-
+"""Generate the letter templates once (needs Pillow)
 python -m tools.make_templates
-Writes templates/<font>/<A-Z>.png. The app itself only uses OpenCV and NumPy.
+Writes templates/<font>/<A-Z>.png
 """
 from pathlib import Path
 
@@ -11,7 +10,6 @@ from PIL import Image, ImageDraw, ImageFont
 
 from ar_wordsearch.reader import LETTERS, TEMPLATES_DIR, normalize_glyph
 
-# name -> possible files (Windows first, Linux as a fallback)
 FONTS = {
     "arial_bold": ["C:/Windows/Fonts/arialbd.ttf",
                    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"],
@@ -23,6 +21,15 @@ FONTS = {
                      "/usr/share/fonts/truetype/crosextra/Carlito-Bold.ttf"],
     "trebuchet_bold": ["C:/Windows/Fonts/trebucbd.ttf"],
     "segoe_bold": ["C:/Windows/Fonts/segoeuib.ttf"],
+    # fonts of another style: monospaced and serif (a new puzzle may use them)
+    "consolas_bold": ["C:/Windows/Fonts/consolab.ttf",
+                      "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"],
+    "courier_bold": ["C:/Windows/Fonts/courbd.ttf",
+                     "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf"],
+    "times_bold": ["C:/Windows/Fonts/timesbd.ttf",
+                   "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"],
+    "georgia_bold": ["C:/Windows/Fonts/georgiab.ttf",
+                     "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"],
 }
 
 

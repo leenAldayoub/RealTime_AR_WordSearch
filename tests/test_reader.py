@@ -19,7 +19,7 @@ def bank():
 
 def test_at_least_four_fonts(bank):
     assert len(bank.fonts) >= 4
-    assert bank.vectors.shape == (26 * len(bank.fonts), GLYPH * GLYPH)
+    assert bank.vectors.shape == (26 * bank.per_letter, GLYPH * GLYPH)
 
 
 def test_ncc_matches_opencv(bank):

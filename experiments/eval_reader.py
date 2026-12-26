@@ -58,7 +58,7 @@ def main():
         gray = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
         grid = detect_grid(gray)
         if grid is None:
-            rows.append([name, "-", "-", "no grid", "", "", ""])
+            rows.append([name, "-", "-", "no grid", "", "", "", ""])
             print(name, "no grid")
             continue
         total = len(truth) * len(truth[0])
@@ -70,8 +70,9 @@ def main():
                 ms = (time.perf_counter() - start) * 1000
                 good = sum(a == b for t, r in zip(truth, reading.letters)
                            for a, b in zip(t, r)) if reading.rows == len(truth) else 0
+                final = sum(bool(m) for m in reading.matches.values())
                 rows.append([name, den, thr, round(100 * good / total, 1),
-                             reading.exact_found, reading.rotation, round(ms)])
+                             reading.exact_found, final, reading.rotation, round(ms)])
                 if reading.rows != len(truth):
                     continue
                 for r, (t_line, r_line) in enumerate(zip(truth, reading.letters)):
@@ -87,7 +88,7 @@ def main():
     with open(out / "reader_accuracy.csv", "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["image", "denoise", "threshold", "accuracy_%",
-                         "words_found", "rotation", "time_ms"])
+                         "words_exact", "words_final", "rotation", "time_ms"])
         writer.writerows(rows)
 
     # average accuracy of every filter/threshold pair (snapshots with a grid)
@@ -96,11 +97,14 @@ def main():
         for thr in THRESHOLD:
             values = [r[3] for r in rows if r[1] == den and r[2] == thr
                       and not str(r[0]).startswith("example")]
+            finals = [r[5] for r in rows if r[1] == den and r[2] == thr
+                      and not str(r[0]).startswith("example")]
             summary.append([den, thr, round(float(np.mean(values)), 1),
-                            round(min(values), 1)])
+                            round(min(values), 1), round(float(np.mean(finals)), 2)])
     with open(out / "reader_summary.csv", "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["denoise", "threshold", "mean_accuracy_%", "worst_%"])
+        writer.writerow(["denoise", "threshold", "mean_accuracy_%", "worst_%",
+                         "mean_words_found_final"])
         writer.writerows(summary)
     print("\n", *summary, sep="\n")
 

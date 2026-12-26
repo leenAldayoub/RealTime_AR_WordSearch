@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from . import preprocess
+from .overlay import ARView, status_bar
 from .pipeline import LOCK, LOST, READ, SEARCH, TRACK, Pipeline
 from .reader import load_templates
 from .search import load_words
@@ -24,8 +25,8 @@ def put(view, text, y, color=(0, 160, 0), scale=0.8):
                 cv2.LINE_AA)
 
 
-def draw(view, out, pipeline, fps, times):
-    """State, pose, speed numbers and the reading, on the frame itself."""
+def draw_debug(view, out, pipeline, fps, times):
+    """Debug mode: state, tracked quad, numbers and the reading."""
     color = STATE_COLORS[out.state]
     if out.corners is not None:
         cv2.polylines(view, [np.int32(out.corners)], True, color, 3, cv2.LINE_AA)
@@ -36,8 +37,14 @@ def draw(view, out, pipeline, fps, times):
     put(view, f"STATE: {out.state}", 35, color, 1.1)
     put(view, f"FPS {fps:.1f}", 70)
     put(view, "  ".join(f"{k} {v:.1f}ms" for k, v in times.items()), 100, scale=0.6)
-    put(view, f"full detections {pipeline.detection_ratio:.1%}   searches {pipeline.searches}",
-        125, scale=0.6)
+    put(view, f"full detections (last 200 frames) {pipeline.recent_detection_ratio:.1%}"
+        f"   searches {pipeline.searches}   re-anchors {pipeline.reanchors}", 125, scale=0.6)
+    rows = getattr(pipeline, "rows", None)
+
+    cols = getattr(pipeline, "cols", None)
+
+    if rows and cols:
+       put(view, f"grid {rows}x{cols}", 650, (220, 220, 220), 0.65)
     put(view, out.info, 150, (80, 80, 80), 0.55)
     if out.reading is not None:
         found = [w for w, m in out.reading.matches.items() if m]
@@ -61,7 +68,9 @@ def main():
                         help="flip the image (for webcams that mirror it)")
     args = parser.parse_args()
 
-    pipeline = Pipeline(load_words(args.words), load_templates())
+    words = load_words(args.words)
+    pipeline = Pipeline(words, load_templates())
+    view_ar = ARView()
     source = VideoSource(args.source)
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
     history = deque(maxlen=30)
@@ -89,17 +98,17 @@ def main():
             for word, matches in out.reading.matches.items():
                 print(word, "found" if matches else "NOT found")
 
-        if debug:
-            gray = preprocess.to_gray(frame)
-            small, _ = preprocess.downscale(gray)
-            view = cv2.cvtColor(preprocess.binarize(preprocess.denoise(small)),
-                                cv2.COLOR_GRAY2BGR)
-        else:
-            view = frame.copy()
+        # the lines are drawn on the live frame with the (smoothed) pose
+        ref = pipeline.tracker.ref_corners if pipeline.tracker is not None else None
+        view = view_ar.draw(frame.copy(), out, pipeline.rows, pipeline.cols, ref)
+
         history.append({"read": t1 - t0, "process": t2 - t1})
         medians = {k: np.median([h[k] for h in history]) for k in history[0]}
         fps = 1 / max(sum(medians.values()), 1e-6)
-        draw(view, out, pipeline, fps, {k: v * 1000 for k, v in medians.items()})
+        if debug:
+            draw_debug(view, out, pipeline, fps,
+                       {k: v * 1000 for k, v in medians.items()})
+        view = status_bar(view, out.reading, words, out.state, fps)
         cv2.imshow(WINDOW, view)
 
         key = cv2.waitKey(500 if source.is_images else 1) & 0xFF
@@ -112,6 +121,7 @@ def main():
         elif key == ord("r"):          # reset: forget the paper and start again
             pipeline.reset()
             shown = None
+            view_ar.reset()
         elif key == ord("s"):
             SNAPSHOTS.mkdir(parents=True, exist_ok=True)
             path = SNAPSHOTS / f"snap_{time.time_ns()}.png"

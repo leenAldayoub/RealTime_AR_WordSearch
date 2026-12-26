@@ -26,18 +26,18 @@ def denoise(gray, method="gaussian"):
     raise ValueError(f"Unknown filter: {method}")
 
 
-def binarize(gray, method="adaptive"):
+def binarize(gray, method="adaptive", offset=10):
     """Ink becomes white (255), paper black (0)."""
     if method == "adaptive":
         return cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-                                     cv2.THRESH_BINARY_INV, 31, 10)
+                                     cv2.THRESH_BINARY_INV, 31, offset)
     if method == "otsu":
         flags = cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
         return cv2.threshold(gray, 0, 255, flags)[1]
     if method == "clahe":
-        return binarize(equalize(gray), "adaptive")
+        return binarize(equalize(gray), "adaptive", offset)
     if method == "bgnorm":
-        return binarize(normalize_background(gray), "adaptive")
+        return binarize(normalize_background(gray), "adaptive", offset)
     raise ValueError(f"Unknown threshold: {method}")
 
 

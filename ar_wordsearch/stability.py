@@ -5,7 +5,7 @@ import numpy as np
 from .grid import CELL
 
 BLOCK = 16                  # every cell is compared as a BLOCK x BLOCK patch
-OCCLUDED_BELOW = 0.5        # a cell whose correlation is lower is covered
+OCCLUDED_BELOW = 0.6        # a cell whose correlation is lower is covered
 SMALL = 64
 
 
@@ -61,23 +61,33 @@ def _split(image, rows, cols):
 
 
 def blocks_from_warped(warped, rows, cols):
-    """Reference patches taken from the rectified grid at detection time."""
-    small = cv2.resize(warped, (cols * BLOCK, rows * BLOCK), interpolation=cv2.INTER_AREA)
-    return _split(small, rows, cols)
+    """Reference picture of the grid (BLOCK pixels per cell), from the detection."""
+    return cv2.resize(warped, (cols * BLOCK, rows * BLOCK),
+                      interpolation=cv2.INTER_AREA).astype(np.float32)
 
 
 def blocks_from_frame(small, H_ref_to_small, rows, cols):
-    """The same patches, taken now from the frame with the tracked pose."""
+    """The same picture, taken now from the frame with the tracked pose."""
     k = 2 * BLOCK / CELL
     M = np.diag([k, k, 1]) @ np.linalg.inv(H_ref_to_small)
     warped = cv2.warpPerspective(small, M, (cols * 2 * BLOCK, rows * 2 * BLOCK))
-    warped = cv2.resize(warped, (cols * BLOCK, rows * BLOCK), interpolation=cv2.INTER_AREA)
-    return _split(warped, rows, cols)
+    return cv2.resize(warped, (cols * BLOCK, rows * BLOCK),
+                      interpolation=cv2.INTER_AREA).astype(np.float32)
 
 
-def occluded_cells(reference, current):
-    """True for the cells that no longer look like they did (a hand, a pen)."""
-    return (reference * current).sum(axis=1) < OCCLUDED_BELOW
+def occluded_cells(reference, current, rows, cols):
+    """True for the cells that no longer look like they did (a hand, a pen).
+
+    A paper that bends moves its letters by a few pixels, so every cell is
+    compared with the reference at nine small shifts and the best one counts.
+    """
+    ref = _split(reference, rows, cols)
+    best = np.full(rows * cols, -1.0, np.float32)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            shifted = np.roll(current, (dy, dx), axis=(0, 1))
+            best = np.maximum(best, (ref * _split(shifted, rows, cols)).sum(axis=1))
+    return best < OCCLUDED_BELOW
 
 
 def fingerprint(warped):

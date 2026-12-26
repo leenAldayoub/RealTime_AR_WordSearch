@@ -38,6 +38,12 @@ def homography(kind, t, n):
     elif kind == "tilt":
         H[2, 0] = 4e-4 * np.sin(phase)
         H[2, 1] = 2e-4 * np.sin(phase)
+    elif kind == "jerk":                     # sudden moves, like a hand adjusting the paper
+        rng = np.random.default_rng(t // 25)
+        step = rng.uniform(-45, 45, 2)
+        ease = min(1.0, (t % 25) / 3)                    # a quick move, then rest
+        previous = np.random.default_rng(t // 25 - 1).uniform(-45, 45, 2) if t >= 25 else 0 * step
+        H[0, 2], H[1, 2] = previous + (step - previous) * ease
     elif kind == "turn":                     # a full turn, to change the first corner
         H[:2] = cv2.getRotationMatrix2D((cx, cy), 360 * t / n, 1.0)
     elif kind != "static":
@@ -84,3 +90,28 @@ def draw_hand(frame, corners, fraction, rng):
     texture = rng.normal(0, 6, frame.shape)
     painted = np.clip(skin + texture, 0, 255).astype(np.uint8)
     return np.where(layer > 0, painted, frame)
+
+
+def bend(frame, amount, corners):
+    """Curl the paper a little (a hand holding it): the corners stay in place,
+    the middle moves, so no single homography fits perfectly."""
+    h, w = frame.shape[:2]
+    x0, y0 = corners.min(axis=0)
+    x1, y1 = corners.max(axis=0)
+    xs, ys = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    u = np.clip((xs - x0) / (x1 - x0), 0, 1)
+    v = np.clip((ys - y0) / (y1 - y0), 0, 1)
+    shift_y = amount * np.sin(np.pi * u) * np.sin(np.pi * v) * (y1 - y0) / 100
+    shift_x = 0.5 * amount * np.sin(np.pi * v) * np.sin(2 * np.pi * u) * (x1 - x0) / 100
+    return cv2.remap(frame, xs + shift_x.astype(np.float32), ys + shift_y.astype(np.float32),
+                     cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+def hand_mask(shape, corners, fraction):
+    """Where the hand of draw_hand is (True), to check that no line is on it."""
+    mask = np.zeros(shape[:2], np.uint8)
+    if fraction > 0:
+        inner, arm = hand_polygon(corners, fraction)
+        cv2.fillConvexPoly(mask, inner, 255)
+        cv2.fillConvexPoly(mask, arm, 255)
+    return mask > 0
